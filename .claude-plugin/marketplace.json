@@ -1,0 +1,11 @@
+{
+  "name": "the-reconstructor",
+  "owner": { "name": "Sarvesh" },
+  "plugins": [
+    {
+      "name": "the-reconstructor",
+      "source": "./",
+      "description": "The Reconstructor: reconstruct, document and modernize any codebase."
+    }
+  ]
+}
