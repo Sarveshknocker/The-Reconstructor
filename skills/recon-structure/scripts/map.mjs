@@ -26,6 +26,9 @@ export const LANGS = {
 };
 const langOf = (f) => Object.entries(LANGS).find(([, re]) => re.test(f))?.[0] ?? null;
 const TEST_RE = /(^|\/)(__tests__|tests?|spec|specs|test_\w+\.py$)|\.(test|spec)\.\w+$|_test\.(go|py|rb)$|Tests?\.(cs|java|kt)$/i;
+// Files that describe code rather than being the product: their endpoints and models must not land in the API spec.
+const NON_PRODUCT_RE = /(^|\/)(fixtures?|templates?|examples?|samples?|mocks?|__mocks__|demos?|testdata)\//i;
+const isNonProduct = (f) => TEST_RE.test(f) || NON_PRODUCT_RE.test(f);
 const GENERATED_RE = /(\.min\.(js|css)$|\.generated\.|\.g\.dart$|\.pb\.go$|_pb2\.py$|\.designer\.cs$|(^|\/)migrations?\/\d)/i;
 
 function walk(root, dir = root, acc = []) {
@@ -43,6 +46,7 @@ function walk(root, dir = root, acc = []) {
 }
 const read = (root, rel) => { try { return fs.readFileSync(path.join(root, rel), 'utf8'); } catch { return ''; } };
 const uniq = (a) => [...new Set(a)];
+const dedupe = (items, key) => [...new Map(items.map((x) => [key(x), x])).values()];
 
 // ---------------------------------------------------------------- import extraction
 const IMPORT_RES = {
@@ -90,7 +94,12 @@ function buildResolver(root, files) {
   const set = new Set(files);
   const byBase = new Map();
   for (const f of files) { const b = path.posix.basename(f).toLowerCase(); (byBase.get(b) ?? byBase.set(b, []).get(b)).push(f); }
-  const tryExt = (p, exts) => { for (const e of exts) if (set.has(p + e)) return p + e; return null; };
+  // `require('..')` from test/ normalises to "." (and '../' to "./"): look for "index.js", not "./index.js".
+  const tryExt = (p, exts) => {
+    const base = p.replace(/\/+$/, '') || '.';
+    for (const e of exts) { const c = (base + e).replace(/^\.\//, ''); if (set.has(c)) return c; }
+    return null;
+  };
   const JS_EXT = ['', '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts', '.vue', '.svelte', '/index.ts', '/index.tsx', '/index.js', '/index.jsx', '/index.mjs'];
 
   // tsconfig/jsconfig paths (e.g. "@/*": ["src/*"])
@@ -262,7 +271,9 @@ const MODEL_RES = [
   ['sql-table', /CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?[`"[]?([\w.]+)[`"\]]?\s*\(([\s\S]*?)\)\s*;/gi],
   ['prisma', /^model\s+(\w+)\s*\{([\s\S]*?)^\}/gm],
   ['django', /class\s+(\w+)\((?:[\w.]*\.)?Model\):([\s\S]*?)(?=\nclass\s|\n\S|$)/g],
-  ['sqlalchemy', /class\s+(\w+)\((?:Base|db\.Model|DeclarativeBase|SQLModel)[^)]*\):([\s\S]*?)(?=\nclass\s|\n\S|$)/g],
+  // Classified by base class. `Base\b` so that pydantic's BaseModel/BaseSettings are not read as SQLAlchemy tables.
+  ['sqlalchemy', /class\s+(\w+)\((?:Base|db\.Model|DeclarativeBase|SQLModel)\b[^)]*\):([\s\S]*?)(?=\nclass\s|\n\S|$)/g],
+  ['pydantic', /class\s+(\w+)\((?:pydantic\.)?(?:BaseModel|BaseSettings)\b[^)]*\):([\s\S]*?)(?=\nclass\s|\n\S|$)/g],
   ['jpa', /@Entity[\s\S]{0,200}?class\s+(\w+)[^{]*\{([\s\S]*?)\n\}/g],
   ['typeorm', /@Entity\([^)]*\)\s*(?:export\s+)?class\s+(\w+)[^{]*\{([\s\S]*?)\n\}/g],
   ['mongoose', /(?:const|let)\s+(\w+)Schema\s*=\s*new\s+(?:mongoose\.)?Schema\(\s*\{([\s\S]*?)\}\s*[,)]/g],
@@ -279,6 +290,7 @@ function extractModels(file, text) {
       let fields = [];
       if (kind === 'sql-table') fields = body.split(/,(?![^()]*\))/).map((l) => l.trim().split(/\s+/)[0]?.replace(/[`"[\]]/g, '')).filter((f) => f && !/^(PRIMARY|FOREIGN|UNIQUE|CONSTRAINT|KEY|INDEX|CHECK)$/i.test(f));
       else if (kind === 'prisma') fields = body.split('\n').map((l) => l.trim().split(/\s+/)[0]).filter((f) => f && !f.startsWith('@') && !f.startsWith('//'));
+      else if (kind === 'pydantic') fields = [...body.matchAll(/^\s+(\w+)\s*:\s*[^=\n]+/gm)].map((x) => x[1]).filter((f) => f !== 'model_config');
       else if (kind === 'django' || kind === 'sqlalchemy') fields = [...body.matchAll(/^\s+(\w+)\s*(?::\s*[\w[\], ]+)?\s*=\s*(?:models\.|Column|db\.Column|mapped_column|Field|relationship)/gm)].map((x) => x[1]);
       else if (kind === 'jpa' || kind === 'typeorm') fields = [...body.matchAll(/(?:private|public|protected)?\s*(?:[\w<>[\]]+\s+)?(\w+)\s*[:;=]/g)].map((x) => x[1]).filter((f) => !/^(return|this|new|class)$/.test(f)).slice(0, 40);
       else if (kind === 'mongoose') fields = [...body.matchAll(/^\s*(\w+)\s*:/gm)].map((x) => x[1]);
@@ -439,7 +451,7 @@ export function mapProject(root, { moduleDepth = 2, maxFileBytes = 1_000_000 } =
   const fileInfo = [];
   const edges = [];
   const external = new Map();
-  const endpoints = [], models = [], env = new Map(), patternFiles = new Map();
+  const endpoints = [], models = [], exampleEndpoints = [], exampleModels = [], env = new Map(), patternFiles = new Map();
   for (const [f, t] of texts) {
     const lang = langOf(f);
     const lines = t.split('\n');
@@ -451,8 +463,9 @@ export function mapProject(root, { moduleDepth = 2, maxFileBytes = 1_000_000 } =
       if (hit && hit !== f) { internal.push(hit); edges.push([f, hit]); }
       else if (!hit && !spec.startsWith('.')) { const pkgName = spec.startsWith('@') ? spec.split('/').slice(0, 2).join('/') : spec.split(/[/.\\:]/)[0]; external.set(pkgName, (external.get(pkgName) ?? 0) + 1); }
     }
-    for (const e of extractEndpoints(f, t)) endpoints.push(e);
-    for (const m of extractModels(f, t)) models.push(m);
+    const product = !isNonProduct(f);
+    for (const e of extractEndpoints(f, t)) (product ? endpoints : exampleEndpoints).push(e);
+    for (const m of extractModels(f, t)) (product ? models : exampleModels).push(m);
     for (const k of extractEnv(t)) (env.get(k) ?? env.set(k, []).get(k)).push(f);
     const pats = detectPatterns(t);
     for (const p of pats) (patternFiles.get(p) ?? patternFiles.set(p, []).get(p)).push(f);
@@ -499,7 +512,10 @@ export function mapProject(root, { moduleDepth = 2, maxFileBytes = 1_000_000 } =
     languages: Object.fromEntries(Object.entries(langs).sort((a, b) => b[1].loc - a[1].loc)),
     modules: Object.values(modules).sort((a, b) => b.loc - a.loc),
     moduleEdges: [...modEdges].map(([k, n]) => { const [from, to] = k.split('→'); return { from, to, weight: n }; }).sort((a, b) => b.weight - a.weight),
-    entryPoints: entries, endpoints, models, env: [...env].map(([key, files]) => ({ key, files: uniq(files).slice(0, 10) })).sort((a, b) => a.key.localeCompare(b.key)),
+    entryPoints: entries, endpoints: dedupe(endpoints, (e) => `${e.method} ${e.path} ${e.file}`), models: dedupe(models, (m) => `${m.kind} ${m.name} ${m.file}`),
+    // Found only in tests, fixtures, templates or examples: listed separately, never part of the API spec.
+    nonProduct: { endpoints: dedupe(exampleEndpoints, (e) => `${e.method} ${e.path} ${e.file}`), models: dedupe(exampleModels, (m) => `${m.kind} ${m.name} ${m.file}`) },
+    env: [...env].map(([key, files]) => ({ key, files: uniq(files).slice(0, 10) })).sort((a, b) => a.key.localeCompare(b.key)),
     externalDependencies: externalDeps(root, all), importedExternals: [...external].sort((a, b) => b[1] - a[1]).slice(0, 80).map(([name, uses]) => ({ name, uses })),
     patterns: [...patternFiles].map(([pattern, files]) => ({ pattern, files: files.length, examples: files.slice(0, 6) })).sort((a, b) => b.files - a.files),
     cycles: { files: fileCycles.slice(0, 50), modules: moduleCycles },
@@ -554,6 +570,7 @@ ${map.entryPoints.map((e) => `- \`${e.file}\` — ${e.kind}`).join('\n') || '- n
 ## API endpoints (${map.endpoints.length})
 ${map.endpoints.length ? `| Method | Path | Framework | File |\n|---|---|---|---|\n${map.endpoints.slice(0, 150).map((e) => `| ${e.method} | \`${e.path}\` | ${e.framework} | \`${e.file}\` |`).join('\n')}` : 'None detected.'}
 
+${map.nonProduct.endpoints.length ? `_Not included above: ${map.nonProduct.endpoints.length} endpoint(s) found only in tests, fixtures, templates or examples (${uniq(map.nonProduct.endpoints.map((e) => e.file)).slice(0, 5).map((f) => `\`${f}\``).join(', ')}${uniq(map.nonProduct.endpoints.map((e) => e.file)).length > 5 ? ', …' : ''})._\n` : ''}
 ## Data models (${map.models.length})
 ${map.models.length ? `| Entity | Kind | Fields | File |\n|---|---|---|---|\n${map.models.slice(0, 100).map((m) => `| ${m.name} | ${m.kind} | ${m.fields.slice(0, 12).join(', ')}${m.fields.length > 12 ? ', …' : ''} | \`${m.file}\` |`).join('\n')}` : 'None detected.'}
 

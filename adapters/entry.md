@@ -14,7 +14,8 @@ This workspace has **The Reconstructor** kit at `{{KIT}}/`. Whenever the user as
 | Modernization & scaling plan | `{{KIT}}/skills/recon-modernize/SKILL.md` |
 | Render, complete, check the blueprint | `{{KIT}}/skills/recon-blueprint/SKILL.md` |
 
-CLI: `node {{KIT}}/bin/reconstruct.mjs <env|map|llm|render|check> <project>`. Sub-agent briefs: `{{KIT}}/agents/`.
+CLI: `node {{KIT}}/bin/reconstruct.mjs <env|map|graph|llm|render|check> <project>`. Before changing or explaining a file,
+run `graph <project> impact <file>` (dependents and covering tests) instead of grepping. Sub-agent briefs: `{{KIT}}/agents/`.
 
 **Mode: autonomous** — one request → `.recon/blueprint/ARCHITECTURE_BLUEPRINT.md` + specs. Record assumptions instead of asking.
 Always: local LLM first (cloud only with explicit permission), verify LLM drafts against code, cite file:line, never modify the analysed code, never copy secrets.

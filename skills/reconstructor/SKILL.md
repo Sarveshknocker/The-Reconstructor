@@ -23,7 +23,7 @@ The user points you at a codebase once. Run every phase without asking for appro
 | Phase | Skill | Output |
 |---|---|---|
 | 1. Host environment & SDK audit, LLM runtime detection | `recon-environment` | `.recon/ENVIRONMENT.md` |
-| 2. Structural map (deterministic) | `recon-structure` | `.recon/STRUCTURE.md`, `structure.json`, `modules.dot` |
+| 2. Structural map + code graph (deterministic) | `recon-structure` | `.recon/STRUCTURE.md`, `structure.json`, `modules.dot`, `GRAPH.md`, `graph.html` |
 | 3. LLM-coordinated reading of every file (map → module → system) | `recon-llm` | `.recon/llm/**`, `.recon/LOGIC.md` |
 | 4. Deep logic audit & verification of LLM drafts | `recon-logic` | corrections in `LOGIC.md`, `.recon/FLOWS.md` |
 | 5. Architecture recovery (style, layers, patterns, C4, decisions) | `recon-architecture` | blueprint §1–12 |
@@ -35,14 +35,18 @@ Commands (from the kit; `<kit>` = `.recon-kit/` in a project or this repo's root
 ```bash
 node <kit>/bin/reconstruct.mjs env      <project>                       # phase 1
 node <kit>/bin/reconstruct.mjs map      <project>                       # phase 2
+node <kit>/bin/reconstruct.mjs graph    <project> all                   # phase 2: core files, hidden coupling, bus factor
 node <kit>/bin/reconstruct.mjs llm plan <project>                       # phase 3 plan
-node <kit>/bin/reconstruct.mjs llm run  <project> --provider ollama --model <recommended>   # or --provider host
+node <kit>/bin/reconstruct.mjs llm run  <project> --provider ollama --model <recommended> [--timeout 1200]   # or --provider host
 node <kit>/bin/reconstruct.mjs render   <project>                       # phase 8 skeleton
 node <kit>/bin/reconstruct.mjs check    <project>                       # phase 8 gate
 ```
 
 ### Choosing the LLM strategy (phase 3)
 - **Ollama running with models** → use the *quality* model ENVIRONMENT.md recommends. For very large codebases, do a first pass with the *fast* model, then re-run hotspots/core modules with the quality model.
+- **No GPU** (ENVIRONMENT.md says so) → a 1.5–3B model with `--timeout 1200`, or `--provider host`. A 7-8B model on a
+  laptop CPU can take minutes per file; the first finished unit prints an estimate of the total run time.
+- Read in `graph core` order, and run `graph impact <file>` before describing what a change to a file would affect.
 - **No local model** → `--provider host`: the kit writes prompt packets to `.recon/llm/packets/`; you answer each by reading the code and writing the JSON result file. Delegate batches to sub-agents if your tool supports them (brief: `<kit>/agents/recon-code-reader.md`).
 - **Cloud** only when the user explicitly allows it.
 

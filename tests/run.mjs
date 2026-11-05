@@ -7,9 +7,9 @@ import path from 'node:path';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { satisfies, projectRequirements, recommendModels, probeLLMs, paramsB } from '../skills/recon-environment/scripts/env.mjs';
+import { satisfies, projectRequirements, recommendModels, probeLLMs, paramsB, detectGpu } from '../skills/recon-environment/scripts/env.mjs';
 import { mapProject, tarjanSCC, moduleOf } from '../skills/recon-structure/scripts/map.mjs';
-import { redact, chunkText, extractJson, plan, run, status, assemble, makeProvider, toJsonSchema, FILE_SCHEMA } from '../skills/recon-llm/scripts/llm.mjs';
+import { redact, chunkText, extractJson, plan, run, status, assemble, makeProvider, toJsonSchema, FILE_SCHEMA, filePrompt, dangerousIn } from '../skills/recon-llm/scripts/llm.mjs';
 import { render, check, erDiagram, openapi, topoOrder } from '../skills/recon-blueprint/scripts/render.mjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -76,6 +76,16 @@ test('env: version ranges, project requirements, model recommendation, LLM probe
   assert.equal(paramsB({ name: 'x', params: '7.6B' }), 7.6);
   const models = [{ name: 'qwen2.5-coder:1.5b', params: '1.5B', sizeGb: 1 }, { name: 'qwen2.5:14b', params: '14.8B', sizeGb: 9 }, { name: 'llama3:70b', params: '70B', sizeGb: 40 }, { name: 'nomic-embed-text', params: '137M', sizeGb: 0.3 }];
   assert.deepEqual(recommendModels(models, 16), { quality: 'qwen2.5:14b', fast: 'qwen2.5-coder:1.5b' });
+  // CPU-only: a 14B model would take many minutes per file, so the small model becomes the recommendation.
+  assert.equal(recommendModels(models, 16, { gpu: { kind: 'none' } }).quality, 'qwen2.5-coder:1.5b');
+  assert.equal(recommendModels(models, 16, { gpu: { kind: 'nvidia' } }).quality, 'qwen2.5:14b');
+  assert.equal(recommendModels([{ name: 'llama3:8b', params: '8B' }], 16, { gpu: { kind: 'none' } }).quality, 'llama3:8b', 'no small model installed: keep what exists (and warn)');
+  const fakeProbe = (answers) => async (cmd) => answers[cmd] ?? null;
+  if (!(process.platform === 'darwin' && process.arch === 'arm64')) {
+    assert.deepEqual(await detectGpu(fakeProbe({ 'nvidia-smi': { code: 0, out: 'NVIDIA GeForce RTX 3060, 12288\n' } })), { kind: 'nvidia', name: 'NVIDIA GeForce RTX 3060', vramGb: 12 });
+    assert.equal((await detectGpu(fakeProbe({}))).kind, 'none');
+    assert.equal((await detectGpu(fakeProbe({ 'nvidia-smi': { code: 1, out: "'nvidia-smi' is not recognized" } }))).kind, 'none');
+  }
   const fx = async (url) => {
     if (url.endsWith('/api/version')) return Response.json({ version: '9.9.9' });
     if (url.endsWith('/api/tags')) return Response.json({ models: [{ name: 'm:7b', size: 4.7e9, details: { parameter_size: '7B', family: 'x' } }] });
@@ -134,6 +144,108 @@ test('map: multi-language resolution, cycles, endpoints, models, env keys, entry
   assert.ok(m.externalDependencies.npm.includes('express'));
 });
 
+test('map: endpoints and models from tests, fixtures and templates stay out of the API; pydantic is not sqlalchemy', () => {
+  const dir = write(tmp(), {
+    'src/server.js': "import express from 'express';\nconst app = express();\napp.get('/health', h);\napp.get('/health', h);\napp.post('/orders', h);\n",
+    'tests/app.test.js': "app.post('/auth/login', h);\n",
+    'tests/fixtures/app.js': "app.post('/auth/login', h);\n",
+    'templates/python/api.py': "@app.get('/items')\ndef items(): pass\nclass Settings(BaseSettings):\n    db_url: str = 'x'\n",
+    'examples/demo.py': "@app.post('/demo')\ndef demo(): pass\n",
+    'app/config.py': "from pydantic import BaseModel\nclass Settings(BaseModel):\n    debug: bool = False\n    name: str\n",
+    'app/models.py': "class User(Base):\n    __tablename__ = 'users'\n    id = Column(Integer, primary_key=True)\n",
+  });
+  const m = mapProject(dir);
+  assert.deepEqual(m.endpoints.map((e) => `${e.method} ${e.path}`).sort(), ['GET /health', 'POST /orders'], 'duplicates removed, non-product files excluded');
+  assert.deepEqual(m.nonProduct.endpoints.map((e) => e.file).sort(), ['examples/demo.py', 'templates/python/api.py', 'tests/app.test.js', 'tests/fixtures/app.js']);
+  const kinds = Object.fromEntries(m.models.map((x) => [`${x.file}:${x.name}`, x.kind]));
+  assert.equal(kinds['app/config.py:Settings'], 'pydantic');
+  assert.equal(kinds['app/models.py:User'], 'sqlalchemy');
+  assert.deepEqual(m.models.find((x) => x.kind === 'pydantic').fields, ['debug', 'name']);
+  assert.ok(!m.models.some((x) => x.file.startsWith('templates/')), 'template models are not product models');
+});
+
+test('llm: the per-file prompt names dangerous APIs found by a deterministic pre-scan', () => {
+  // The review's ml.py: the model described pickle, MD5 and yaml.load without calling them risky.
+  const ml = 'import pickle, hashlib, requests, yaml\ndef load(blob): return pickle.loads(blob)\ndef h(p): return hashlib.md5(p.encode()).hexdigest()\ndef get(u): return requests.get(u, verify=False)\ndef cfg(s): return yaml.load(s)\n';
+  assert.deepEqual(dangerousIn(ml), ['unsafe deserialisation', 'weak hash', 'TLS verification disabled']);
+  assert.deepEqual(dangerousIn('cfg = yaml.load(s, Loader=yaml.SafeLoader)\nhashlib.sha256(x)'), []);
+  const p = filePrompt({ file: 'ml.py', lang: 'python', chunks: 1, imports: [] }, ml);
+  assert.match(p, /pre-scan of this code flagged: unsafe deserialisation; weak hash; TLS verification disabled/);
+  assert.match(filePrompt({ file: 'a.py', lang: 'python', chunks: 1 }, 'x = 1\n'), /always name every dangerous API/);
+  assert.doesNotMatch(filePrompt({ file: 'a.py', lang: 'python', chunks: 1 }, 'x = 1\n'), /pre-scan/);
+});
+
+test('llm: assemble refuses to run before anything was analysed; --timeout is validated and passed through', async () => {
+  const dir = write(tmp(), { 'src/a.js': 'export const a = 1;\n' });
+  let r = node([CLI, 'llm', 'assemble', dir]);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /run `llm plan`/);
+  assert.doesNotMatch(r.stdout + r.stderr, /undefined/);
+  assert.throws(() => assemble(dir), /nothing to assemble/);
+  assert.equal(node([CLI, 'map', dir]).status, 0);
+  plan(dir);
+  r = node([CLI, 'llm', 'assemble', dir]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /skeleton: 0\/1 units analysed/);
+  r = node([CLI, 'llm', 'run', dir, '--provider', 'ollama', '--model', 'm', '--timeout', 'soon']);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /--timeout must be a number of seconds/);
+  // A request slower than the timeout is reported as a failure for that unit, not a hang.
+  const slow = async (_url, { signal }) => new Promise((_res, rej) => signal.addEventListener('abort', () => rej(new Error('timed out'))));
+  const keepAlive = setInterval(() => {}, 1000); // AbortSignal.timeout does not hold the event loop open; a real socket would
+  try {
+    const out = await run(dir, { provider: 'ollama', model: 'm', fetchImpl: slow, timeoutMs: 50, concurrency: 1 });
+    assert.equal(out.stats.failed, 1);
+  } finally { clearInterval(keepAlive); }
+});
+
+test('map: directory imports (require(".."), "../", ".") resolve to index files', () => {
+  const dir = write(tmp(), {
+    'index.js': "module.exports = require('./lib/core');\n", 'lib/core.js': 'exports.x = 1;\n', 'lib/index.js': 'exports.y = 1;\n',
+    'test/app.js': "const app = require('..');\n", 'test/b.js': "const app = require('../');\n", 'lib/self.js': "const me = require('.');\n",
+  });
+  const imp = Object.fromEntries(mapProject(dir).files.map((f) => [f.file, f.imports]));
+  assert.deepEqual(imp['test/app.js'], ['index.js']);
+  assert.deepEqual(imp['test/b.js'], ['index.js']);
+  assert.deepEqual(imp['lib/self.js'], ['lib/index.js']);
+});
+
+test('graph: central files, blast radius with covering tests, paths, hidden coupling and bus factor from git', () => {
+  const dir = write(tmp(), {
+    'src/db.js': 'export const q = 1;\n', 'src/users.js': "import { q } from './db.js';\n", 'src/orders.js': "import { q } from './db.js';\nimport './users.js';\n",
+    'src/api.js': "import './orders.js';\nimport './users.js';\n", 'src/billing/invoice.js': 'export const i = 1;\n', 'src/billing/tax.js': 'export const t = 1;\n',
+    'test/orders.test.js': "import '../src/orders.js';\n", 'examples/demo.js': "import '../src/db.js';\n",
+  });
+  const g = (...a) => spawnSync('git', ['-C', dir, ...a], { encoding: 'utf8' });
+  g('init', '-q'); g('config', 'user.email', 't@t'); g('config', 'user.name', 'Ana'); g('add', '-A'); g('commit', '-qm', 'init');
+  // invoice.js and tax.js never import each other but always change together: hidden coupling.
+  for (let i = 0; i < 4; i++) {
+    fs.appendFileSync(path.join(dir, 'src/billing/invoice.js'), `// ${i}\n`); fs.appendFileSync(path.join(dir, 'src/billing/tax.js'), `// ${i}\n`);
+    g('add', '-A'); g('-c', 'user.name=Ana', 'commit', '-qm', `billing ${i}`);
+  }
+  fs.appendFileSync(path.join(dir, 'src/api.js'), '// b\n'); g('add', '-A'); g('-c', 'user.name=Bo', 'commit', '-qm', 'api');
+  assert.equal(node([CLI, 'map', dir]).status, 0);
+  let r = node([CLI, 'graph', dir, 'core', '--json']);
+  assert.equal(r.status, 0, r.stderr);
+  const core = JSON.parse(r.stdout);
+  assert.equal(core[0].file, 'src/db.js', 'the file everything relies on ranks first');
+  assert.ok(!core.some((c) => c.file.startsWith('test/') || c.file.startsWith('examples/')), 'tests and examples are not "core"');
+  r = JSON.parse(node([CLI, 'graph', dir, 'impact', 'src/db.js', '--json']).stdout);
+  assert.deepEqual(r.dependents.map((d) => d.file).sort(), ['examples/demo.js', 'src/api.js', 'src/orders.js', 'src/users.js', 'test/orders.test.js']);
+  assert.deepEqual(r.tests.map((d) => d.file), ['test/orders.test.js']);
+  assert.match(node([CLI, 'graph', dir, 'impact', 'src/billing/tax.js']).stdout, /no test reaches this file/);
+  assert.deepEqual(JSON.parse(node([CLI, 'graph', dir, 'path', 'api.js', 'db.js', '--json']).stdout).path, ['src/api.js', 'src/orders.js', 'src/db.js']);
+  const coupling = JSON.parse(node([CLI, 'graph', dir, 'coupling', '--json']).stdout);
+  assert.deepEqual(coupling.map((p) => [p.a, p.b, p.hidden]), [['src/billing/invoice.js', 'src/billing/tax.js', true]]);
+  const owners = JSON.parse(node([CLI, 'graph', dir, 'owners', '--anonymize', '--json']).stdout);
+  assert.ok(owners.every((o) => /^author-\d+$/.test(o.mainAuthor)), '--anonymize hides names');
+  r = node([CLI, 'graph', dir, 'all']);
+  assert.equal(r.status, 0, r.stderr);
+  for (const f of ['GRAPH.md', 'graph.json', 'graph.html']) assert.ok(fs.existsSync(path.join(dir, '.recon', f)), `missing ${f}`);
+  assert.equal(node([CLI, 'graph', dir, 'impact', 'nope.js']).status, 1);
+  assert.equal(node([CLI, 'graph', write(tmp(), { 'a.js': '' }), 'core']).status, 1, 'graph before map explains what to run');
+});
+
 test('map: Tarjan SCC, module naming, CLI outputs', () => {
   assert.deepEqual(tarjanSCC(['a', 'b', 'c', 'd'], [['a', 'b'], ['b', 'c'], ['c', 'a'], ['c', 'd']]).map((c) => c.sort()), [['a', 'b', 'c']]);
   assert.deepEqual(tarjanSCC(['x'], [['x', 'x']]), [['x']]);
@@ -154,6 +266,14 @@ test('llm: redaction, chunking, JSON extraction, schema derivation', () => {
   assert.match(r.text, /password = "\[REDACTED\]"/);
   assert.match(r.text, /postgres:\/\/app:\[REDACTED\]@db/);
   assert.equal(r.redactions, 3);
+  // Short, low-entropy literals in secret-named variables are redacted too (they leak with --allow-cloud).
+  const weak = redact('export const JWT_SECRET = "secret";\nDB_PASSWORD: \'pw\'\nconst apiToken = `t0k`;\nconst tokenizer = "bert";');
+  assert.match(weak.text, /JWT_SECRET = "\[REDACTED\]"/);
+  assert.match(weak.text, /DB_PASSWORD: '\[REDACTED\]'/);
+  assert.match(weak.text, /apiToken = `\[REDACTED\]`/);
+  assert.match(weak.text, /tokenizer = "bert"/, 'a variable that merely contains "token" is not a secret');
+  assert.equal(weak.redactions, 3);
+  assert.equal(redact('password = "hunter2hunter2"').redactions, 1, 'one secret is counted once');
   const big = Array.from({ length: 900 }, (_, i) => (i % 30 === 0 ? `function f${i}() {` : `  x += ${i}; // padding padding padding`)).join('\n');
   const chunks = chunkText(big, 6000);
   assert.ok(chunks.length > 3 && chunks.every((c) => c.text.length <= 6000 * 1.3));

@@ -103,17 +103,38 @@ const isCoder = (m) => /coder|code|starcoder|codestral|devstral|codegemma|codell
  *          per parameter, but a 14B general model still beats a 1.5B coder for architecture reasoning).
  * fast:    smallest capable model (≥ 1B), preferring code-specialised — for first passes on very large codebases.
  */
-export function recommendModels(models, ramGb) {
+// ---------- GPU ----------
+// Without a GPU, a 7-8B model needs minutes per file on a laptop CPU (an external review saw 8+ minutes per small file),
+// so the recommendation drops to small models and says how to cope.
+export async function detectGpu(probeFn = probe) {
+  if (process.platform === 'darwin' && process.arch === 'arm64') return { kind: 'apple', name: 'Apple Silicon GPU (Metal, unified memory)' };
+  const nv = await probeFn('nvidia-smi', ['--query-gpu=name,memory.total', '--format=csv,noheader,nounits']);
+  const nvLine = nv?.code === 0 ? nv.out.trim().split('\n')[0] : '';
+  if (nvLine && !/not found|not recognized|failed/i.test(nvLine)) {
+    const [name, mib] = nvLine.split(',').map((s) => s.trim());
+    return { kind: 'nvidia', name, vramGb: Number(mib) ? Math.round(Number(mib) / 1024) : null };
+  }
+  const amd = await probeFn('rocm-smi', ['--showproductname']);
+  if (amd?.code === 0 && /GPU|Card/i.test(amd.out)) return { kind: 'amd', name: amd.out.match(/Card series:\s*(.+)/)?.[1]?.trim() ?? 'AMD GPU (ROCm)' };
+  return { kind: 'none', name: null };
+}
+export const CPU_ONLY_MAX_PARAMS_B = 3.5;
+
+export function recommendModels(models, ramGb, { gpu } = {}) {
   if (!models.length) return { quality: null, fast: null };
   const sizeGb = (m) => m.sizeGb ?? paramsB(m) * 0.6;
   const fits = models.filter((m) => !ramGb || sizeGb(m) <= ramGb * 0.6);
-  const pool = (fits.length ? fits : models).filter((m) => !/embed|bge|minilm|nomic/i.test(m.name));
+  let pool = (fits.length ? fits : models).filter((m) => !/embed|bge|minilm|nomic/i.test(m.name));
+  if (gpu?.kind === 'none') {
+    const small = pool.filter((m) => paramsB(m) && paramsB(m) <= CPU_ONLY_MAX_PARAMS_B);
+    if (small.length) pool = small;
+  }
   if (!pool.length) return { quality: null, fast: null };
   const quality = [...pool].sort((a, b) => paramsB(b) * (isCoder(b) ? 1.5 : 1) - paramsB(a) * (isCoder(a) ? 1.5 : 1))[0].name;
   const fast = [...pool].filter((m) => paramsB(m) >= 1).sort((a, b) => (isCoder(b) - isCoder(a)) || paramsB(a) - paramsB(b))[0]?.name ?? quality;
   return { quality, fast };
 }
-export const recommendModel = (models, ramGb) => recommendModels(models, ramGb).quality;
+export const recommendModel = (models, ramGb, opts) => recommendModels(models, ramGb, opts).quality;
 
 // ---------- project requirements ----------
 const read = (root, p) => { try { return fs.readFileSync(path.join(root, p), 'utf8'); } catch { return null; } };
@@ -197,8 +218,8 @@ export function satisfies(version, want) {
   });
 }
 
-export async function audit(root, { llmProbe = true, fetchImpl, tools } = {}) {
-  const [installed, llm] = await Promise.all([detectTools(tools), llmProbe ? probeLLMs({ fetchImpl }) : Promise.resolve(null)]);
+export async function audit(root, { llmProbe = true, fetchImpl, tools, gpuProbe } = {}) {
+  const [installed, llm, gpu] = await Promise.all([detectTools(tools), llmProbe ? probeLLMs({ fetchImpl }) : Promise.resolve(null), detectGpu(gpuProbe)]);
   const ramGb = Math.round(os.totalmem() / 1e9);
   const requirements = projectRequirements(root).map((r) => {
     const t = installed.find((x) => x.name === r.tool || (r.tool === 'rustc' && x.name === 'rustc'));
@@ -208,10 +229,14 @@ export async function audit(root, { llmProbe = true, fetchImpl, tools } = {}) {
   const host = {
     platform: process.platform, os: `${os.type()} ${os.release()}`, osVersion: typeof os.version === 'function' ? os.version() : null, arch: process.arch,
     cpu: os.cpus()[0]?.model?.trim() ?? null, cores: os.cpus().length, ramGb, shell: process.env.SHELL || process.env.ComSpec || null,
-    wsl: process.platform === 'linux' && /microsoft/i.test(os.release()), container: fs.existsSync('/.dockerenv'), nodeRuntime: process.version,
+    wsl: process.platform === 'linux' && /microsoft/i.test(os.release()), container: fs.existsSync('/.dockerenv'), nodeRuntime: process.version, gpu,
   };
-  const picks = llm?.ollama.running ? recommendModels(llm.ollama.models, ramGb) : { quality: llm?.openaiCompatible[0]?.models[0] ?? null, fast: null };
+  const picks = llm?.ollama.running ? recommendModels(llm.ollama.models, ramGb, { gpu }) : { quality: llm?.openaiCompatible[0]?.models[0] ?? null, fast: null };
   const rec = llm ? { provider: llm.ollama.running && llm.ollama.models.length ? 'ollama' : llm.openaiCompatible.length ? 'openai-compatible' : 'host', model: picks.quality, fastModel: picks.fast } : null;
+  if (rec && rec.provider !== 'host' && gpu.kind === 'none') {
+    const small = rec.model && paramsB({ name: rec.model, params: llm.ollama.models.find((m) => m.name === rec.model)?.params }) <= CPU_ONLY_MAX_PARAMS_B;
+    rec.note = `No GPU detected: local models run on the CPU and can take minutes per file.${small ? '' : ` No model of ${CPU_ONLY_MAX_PARAMS_B}B parameters or less is installed: pull one (e.g. \`ollama pull qwen2.5-coder:1.5b\`).`} Raise the per-request timeout (\`llm run --timeout 1200\`) or use \`--provider host\` to let the calling AI assistant read the code instead.`;
+  }
   return { generatedAt: new Date().toISOString(), root, host, tools: installed, requirements, llm, llmRecommendation: rec };
 }
 
@@ -231,6 +256,7 @@ _Generated ${a.generatedAt} by The Reconstructor._
 | Architecture | ${a.host.arch} |
 | CPU | ${a.host.cpu} (${a.host.cores} logical cores) |
 | RAM | ${a.host.ramGb} GB |
+| GPU | ${a.host.gpu?.kind === 'none' || !a.host.gpu ? 'none detected (local LLMs run on the CPU)' : `${a.host.gpu.name}${a.host.gpu.vramGb ? ` (${a.host.gpu.vramGb} GB VRAM)` : ''}`} |
 | Shell | ${a.host.shell ?? '—'} |
 
 ## Installed SDKs & tools
@@ -245,7 +271,7 @@ ${a.requirements.length ? `| Tool | Required | Source | Installed | Status |\n|-
 ${a.llm ? `- Ollama (${a.llm.ollama.url}): ${a.llm.ollama.running ? `running v${a.llm.ollama.version}, ${a.llm.ollama.models.length} model(s): ${a.llm.ollama.models.map((m) => `${m.name}${m.params ? ` (${m.params})` : ''}`).join(', ') || '—'}` : 'not running (start with `ollama serve`)'}
 - OpenAI-compatible servers: ${a.llm.openaiCompatible.map((s) => `${s.url} [${s.models.join(', ')}]`).join('; ') || 'none found (LM Studio :1234, llama.cpp :8080, or OPENAI_BASE_URL)'}
 - API keys present: ANTHROPIC_API_KEY ${a.llm.anthropicKey ? 'yes' : 'no'}, OPENAI_API_KEY ${a.llm.openaiKey ? 'yes' : 'no'}
-- **Recommended**: provider \`${a.llmRecommendation.provider}\`${a.llmRecommendation.model ? `, quality model \`${a.llmRecommendation.model}\`` : ''}${a.llmRecommendation.fastModel && a.llmRecommendation.fastModel !== a.llmRecommendation.model ? `, fast first-pass model \`${a.llmRecommendation.fastModel}\`` : ''}${a.llmRecommendation.provider === 'host' ? ' (no local model available — the calling AI assistant performs the analysis itself)' : ''}` : 'LLM probe skipped.'}
+- **Recommended**: provider \`${a.llmRecommendation.provider}\`${a.llmRecommendation.model ? `, quality model \`${a.llmRecommendation.model}\`` : ''}${a.llmRecommendation.fastModel && a.llmRecommendation.fastModel !== a.llmRecommendation.model ? `, fast first-pass model \`${a.llmRecommendation.fastModel}\`` : ''}${a.llmRecommendation.provider === 'host' ? ' (no local model available — the calling AI assistant performs the analysis itself)' : ''}${a.llmRecommendation.note ? `\n- ⚠️ ${a.llmRecommendation.note}` : ''}` : 'LLM probe skipped.'}
 `;
 }
 
@@ -264,5 +290,6 @@ if (process.argv[1] && realPath(process.argv[1]).toLowerCase() === realPath(file
   console.log(`✔ ${a.host.os} ${a.host.arch} · ${a.host.cores} cores · ${a.host.ramGb} GB · ${a.tools.filter((t) => t.installed).length}/${a.tools.length} tools found`);
   for (const r of a.requirements.filter((x) => x.status !== 'ok')) console.log(`  ${r.status.padEnd(16)} ${r.tool} (needs ${r.want}, has ${r.installed ?? 'none'}) — ${r.source}`);
   if (a.llmRecommendation) console.log(`  LLM: ${a.llmRecommendation.provider}${a.llmRecommendation.model ? ` · quality ${a.llmRecommendation.model}` : ''}${a.llmRecommendation.fastModel ? ` · fast ${a.llmRecommendation.fastModel}` : ''}`);
+  if (a.llmRecommendation?.note) console.log(`  ⚠ ${a.llmRecommendation.note}`);
   console.log(`→ ${path.relative(process.cwd(), path.join(out, 'ENVIRONMENT.md'))}`);
 }

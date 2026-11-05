@@ -12,6 +12,7 @@
 //
 //   node llm.mjs plan     [root]                                   build work units from .recon/structure.json
 //   node llm.mjs run      [root] --provider ollama --model qwen2.5-coder:7b [--concurrency 2] [--limit 50] [--allow-cloud]
+//                         [--timeout 1200]   per-request seconds (default 300, or RECON_LLM_TIMEOUT); raise it on CPU-only machines
 //   node llm.mjs status   [root]                                   coverage report
 //   node llm.mjs assemble [root]                                   write .recon/LOGIC.md from all results
 import crypto from 'node:crypto';
@@ -20,7 +21,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { realpathSync } from 'node:fs';
 
-export const PROMPT_VERSION = 'v1';
+export const PROMPT_VERSION = 'v2'; // v2: dangerous-API checklist + pre-scan (invalidates v1 cache entries)
 const MAX_CHUNK_CHARS = 12000;
 
 // ---------------------------------------------------------------- redaction
@@ -32,13 +33,17 @@ const SECRET_RES = [
   /(\b(?:password|passwd|pwd|secret|api[_-]?key|token|client[_-]?secret|private[_-]?key)\b["']?\s*[:=]\s*)(["'`])[^"'`\s]{6,}\2/gi,
   /(\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:)[^\s@/]{3,}@/gi,
 ];
+// JWT_SECRET = "secret", DB_PASSWORD: 'x', apiToken = `...`: any literal, however short or low-entropy.
+const NAMED_SECRET = /(\b\w*(?:secret|password|passwd|token|api_?key|private_?key|_key)\b["']?\s*[:=]\s*)(["'`])[^"'`\n]+\2/gi;
+SECRET_RES.push(NAMED_SECRET);
 export function redact(text) {
   let n = 0;
   let out = text;
   for (const re of SECRET_RES) {
     out = out.replace(re, (...m) => {
+      if (re === NAMED_SECRET && m[0].endsWith(`[REDACTED]${m[2]}`)) return m[0]; // already handled by a stricter rule
       n++;
-      if (re.source.startsWith('(\\b(?:password')) return `${m[1]}${m[2]}[REDACTED]${m[2]}`;
+      if (re.source.startsWith('(\\b(?:password') || re === NAMED_SECRET) return `${m[1]}${m[2]}[REDACTED]${m[2]}`;
       if (re.source.startsWith('(\\b[a-z]')) return `${m[1]}[REDACTED]@`;
       return '[REDACTED]';
     });
@@ -103,9 +108,22 @@ export function contextFor(promptChars, maxTokens) {
 
 const SYSTEM_PROMPT = 'You are a principal software architect performing a meticulous structural audit of a codebase for reconstruction and modernization. Describe ONLY what the code actually does; never invent behaviour. If something is unclear, say "unclear". Respond with a single JSON object and nothing else.';
 
+// Deterministic pre-scan: small local models describe pickle/MD5/yaml.load without calling them risky unless told.
+export const DANGEROUS_APIS = [
+  ['unsafe deserialisation', /\b(pickle\.loads?|cPickle\.loads?|marshal\.loads|yaml\.load\s*\((?![^)]*SafeLoader)|unserialize\s*\(|ObjectInputStream|BinaryFormatter|Marshal\.load)/],
+  ['dynamic code execution', /\b(eval|exec)\s*\(|new Function\s*\(|\bloadstring\s*\(/],
+  ['shell command built from strings', /\b(os\.system|subprocess\.\w+\([^)]*shell\s*=\s*True|child_process\.exec\b|\bexec\s*\(\s*[`'"][^`'"]*\$\{|Runtime\.getRuntime\(\)\.exec)/],
+  ['weak hash', /\b(md5|sha1)\b\s*\(|hashlib\.(md5|sha1)\b|createHash\(\s*['"](md5|sha1)['"]/i],
+  ['TLS verification disabled', /verify\s*=\s*False|rejectUnauthorized\s*:\s*false|InsecureSkipVerify\s*:\s*true|NODE_TLS_REJECT_UNAUTHORIZED/],
+  ['SQL built by string concatenation', /\b(SELECT|INSERT|UPDATE|DELETE)\b[^;\n]{0,80}['"`]\s*(\+|%|\$\{|\.format\()/i],
+];
+export const dangerousIn = (code) => DANGEROUS_APIS.filter(([, re]) => re.test(code)).map(([name]) => name);
+
 export function filePrompt(unit, code) {
+  const flagged = dangerousIn(code);
   return `Analyse this source ${unit.chunks > 1 ? `chunk (${unit.chunk}/${unit.chunks}, lines ${unit.start}-${unit.end}) ` : ''}from the file \`${unit.file}\` (${unit.lang}${unit.module ? `, module \`${unit.module}\`` : ''}).
 Known internal imports: ${unit.imports?.length ? unit.imports.join(', ') : 'none'}.
+In "risks", always name every dangerous API you see (unsafe deserialisation, eval/exec, shell commands built from strings, MD5/SHA1 for passwords or integrity, disabled TLS verification, SQL built by concatenation) with the line it is on.${flagged.length ? `\nA static pre-scan of this code flagged: ${flagged.join('; ')}. Confirm each in "risks" with its line, or say why it is safe here.` : ''}
 
 Return JSON with exactly these keys (values are descriptions of what to put there):
 ${JSON.stringify(FILE_SCHEMA, null, 2)}
@@ -272,13 +290,14 @@ async function pool(items, n, fn) {
 
 // ---------------------------------------------------------------- run
 export async function run(root, opts = {}) {
-  const { provider = 'ollama', model, concurrency = 2, limit = Infinity, allowCloud = false, fetchImpl, log = () => {} } = opts;
+  // timeoutMs: per request. CPU-only laptops can need well over the 5-minute default for one unit (--timeout / RECON_LLM_TIMEOUT).
+  const { provider = 'ollama', model, concurrency = 2, limit = Infinity, allowCloud = false, fetchImpl, log = () => {}, timeoutMs = 300000 } = opts;
   const p = P(root);
   const planData = readJson(p.plan) ?? plan(root);
   // One context size for the whole run (largest chunk + prompt template + output budget) — avoids model reloads.
   const maxChars = Math.max(0, ...planData.units.map((u) => u.chars));
   const numCtx = Math.max(8192, contextFor(maxChars + 4000, 4096));
-  const prov = makeProvider({ provider, model, allowCloud, fetchImpl, numCtx });
+  const prov = makeProvider({ provider, model, allowCloud, fetchImpl, numCtx, timeoutMs });
   if (!prov.host && !model && provider !== 'anthropic') throw new Error('--model is required (see ENVIRONMENT.md for the recommended local model)');
   const stats = { analysed: 0, cached: 0, failed: 0, packets: 0 };
 
@@ -296,6 +315,7 @@ export async function run(root, opts = {}) {
     log(`host mode: ${stats.packets} packets written to ${path.relative(root, p.packets)} (${stats.cached} already answered)`);
     return { stats, host: true };
   }
+  const started = Date.now(); let estimated = false;
   await pool(todo, concurrency, async (u) => {
     const target = path.join(p.files, `${safe(u.id)}.json`);
     const cacheKey = sha(`${prov.name}|${prov.model}|${PROMPT_VERSION}|${u.hash}`);
@@ -309,6 +329,13 @@ export async function run(root, opts = {}) {
       if (json) { writeJson(cacheFile, rec); stats.analysed++; } else stats.failed++;
       results.set(u.id, rec);
       log(`${json ? '✔' : '✖'} ${u.id}`);
+      if (!estimated) {
+        // After the first real answer, tell the user how long the whole run will take at this speed.
+        estimated = true;
+        const perUnit = Date.now() - started;
+        const left = todo.length - stats.cached - 1;
+        if (left > 0) log(`  ≈ ${Math.round((perUnit * left) / Math.max(1, concurrency) / 60000)} min left for ${left} units at this speed (${Math.round(perUnit / 1000)} s per unit). Slow? Use a smaller model or --provider host.`);
+      }
     } catch (e) { stats.failed++; log(`✖ ${u.id}: ${e.message}`); writeJson(target, { unit: u.id, file: u.file, module: u.module, error: e.message }); }
   });
 
@@ -381,6 +408,9 @@ const list = (a) => (Array.isArray(a) && a.length
 export function assemble(root) {
   const p = P(root);
   const st = status(root);
+  // No plan: nothing to report (this used to print "undefined% coverage"). A plan with no answers yet still yields a
+  // skeleton that lists every unit still to analyse, which the `all` pipeline relies on.
+  if (!st.planned) throw new Error('nothing to assemble: run `llm plan` and then `llm run` first');
   const results = byFile(loadFileResults(root).filter((r) => r.analysis));
   const modules = fs.existsSync(p.modules) ? fs.readdirSync(p.modules).map((f) => readJson(path.join(p.modules, f))).filter(Boolean) : [];
   const sys = readJson(p.system);
@@ -433,7 +463,9 @@ if (process.argv[1] && realPath(process.argv[1]).toLowerCase() === realPath(file
       const pl = plan(root, { includeTests: !rest.includes('--no-tests') });
       console.log(`✔ ${pl.totals.units} units from ${pl.totals.files} files (${Math.round(pl.totals.chars / 4000)}k tokens approx.), ${pl.totals.redactions} secrets redacted → .recon/llm/plan.json`);
     } else if (cmd === 'run') {
-      const r = await run(root, { provider: opt('--provider', 'ollama'), model: opt('--model', process.env.RECON_MODEL), concurrency: Number(opt('--concurrency', 2)), limit: rest.includes('--limit') ? Number(opt('--limit')) : Infinity, allowCloud: rest.includes('--allow-cloud'), log: (m) => console.log(m) });
+      const timeoutS = Number(opt('--timeout', process.env.RECON_LLM_TIMEOUT ?? 300));
+      if (!Number.isFinite(timeoutS) || timeoutS <= 0) throw new Error('--timeout must be a number of seconds > 0');
+      const r = await run(root, { provider: opt('--provider', 'ollama'), model: opt('--model', process.env.RECON_MODEL), concurrency: Number(opt('--concurrency', 2)), limit: rest.includes('--limit') ? Number(opt('--limit')) : Infinity, allowCloud: rest.includes('--allow-cloud'), timeoutMs: timeoutS * 1000, log: (m) => console.log(m) });
       console.log(JSON.stringify(r.stats));
       const st = assemble(root);
       console.log(`coverage ${st.coveragePct}% (${st.analysed}/${st.planned}) · modules ${st.modules}/${st.modulesTotal} · system ${st.system ? 'yes' : 'no'} → .recon/LOGIC.md`);
@@ -442,9 +474,11 @@ if (process.argv[1] && realPath(process.argv[1]).toLowerCase() === realPath(file
       console.log(JSON.stringify({ ...st, missing: st.missing?.slice(0, 20) }, null, 2));
     } else if (cmd === 'assemble') {
       const st = assemble(root);
-      console.log(`✔ .recon/LOGIC.md (${st.coveragePct}% coverage)`);
+      console.log(st.analysed
+        ? `✔ .recon/LOGIC.md (${st.coveragePct}% coverage, ${st.analysed}/${st.planned} units)`
+        : `! .recon/LOGIC.md is a skeleton: 0/${st.planned} units analysed. Run \`llm run\` (or answer the host packets), then assemble again.`);
     } else {
-      console.log('Usage: node llm.mjs <plan|run|status|assemble> [root] [--provider ollama|openai|anthropic|host] [--model name] [--concurrency 2] [--limit N] [--allow-cloud] [--no-tests]');
+      console.log('Usage: node llm.mjs <plan|run|status|assemble> [root] [--provider ollama|openai|anthropic|host] [--model name] [--concurrency 2] [--limit N] [--timeout seconds] [--allow-cloud] [--no-tests]');
     }
   } catch (e) { console.error(e.message); process.exit(1); }
 }

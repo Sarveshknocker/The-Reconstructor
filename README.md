@@ -15,8 +15,9 @@ codebase ─► 1 Environment ─► 2 Structure ──────► 3 LLM rea
 | Step | How | Output (in `.recon/`) |
 |---|---|---|
 | **Detect the host** | OS, architecture, CPU, RAM, shell; probes ~40 SDKs/toolchains (Node, Python, Java/Maven/Gradle, .NET, Go, Rust, C/C++, PHP, Ruby, Swift, Dart/Flutter, COBOL, Fortran, Docker, kubectl, Terraform…) and compares them with what the project declares (`engines`, `.nvmrc`, `go.mod`, `global.json`, `pom.xml`, `.tool-versions`…) | `ENVIRONMENT.md` |
-| **Find a local LLM** | Ollama models (with parameter sizes), OpenAI-compatible servers (LM Studio, llama.cpp, vLLM), API keys (presence only). Recommends a *quality* model and a *fast* model that fit your RAM | `ENVIRONMENT.md` |
-| **Map the structure** | Resolved internal dependency graph for JS/TS (incl. tsconfig paths), Python, Go, Java/Kotlin/Scala, C#, Rust, PHP, Ruby, C/C++, Dart, COBOL copybooks; entry points; symbols; API endpoints (Express, Nest, Flask, FastAPI, Django, Spring, ASP.NET, Go, Rails, Laravel, Next.js, GraphQL); data models (SQL, Prisma, Django, SQLAlchemy, JPA, TypeORM, Mongoose, EF Core, ActiveRecord, COBOL records); env/config keys; design-pattern signals; complexity; git-churn hotspots; **dependency cycles**; module instability; unused files | `STRUCTURE.md`, `structure.json`, `modules.dot` |
+| **Find a local LLM** | Ollama models (with parameter sizes), OpenAI-compatible servers (LM Studio, llama.cpp, vLLM), API keys (presence only), GPU (NVIDIA, AMD, Apple Silicon). Recommends a *quality* and a *fast* model that fit your RAM, and small models when there is no GPU | `ENVIRONMENT.md` |
+| **Map the structure** | Resolved internal dependency graph for JS/TS (incl. tsconfig paths), Python, Go, Java/Kotlin/Scala, C#, Rust, PHP, Ruby, C/C++, Dart, COBOL copybooks; entry points; symbols; API endpoints (Express, Nest, Flask, FastAPI, Django, Spring, ASP.NET, Go, Rails, Laravel, Next.js, GraphQL); data models (SQL, Prisma, Django, SQLAlchemy, JPA, TypeORM, Mongoose, EF Core, ActiveRecord, COBOL records); env/config keys; design-pattern signals; complexity; git-churn hotspots; **dependency cycles**; module instability; unused files. Endpoints and models in tests, fixtures, templates and examples are listed separately, never as the product's API | `STRUCTURE.md`, `structure.json`, `modules.dot` |
+| **Query the code graph** | Central files (PageRank), blast radius of a change with the tests that reach it, shortest import paths, clusters vs. folders, **hidden coupling** (files that change together in git without importing each other), module ownership and bus factor; offline interactive graph | `GRAPH.md`, `graph.json`, `graph.html` |
 | **Read every file with an LLM** | Map-reduce: per-file analysis (purpose, key elements with inner logic, data flow, business rules, error handling, concurrency, config, patterns, risks) → module synthesis → system synthesis. Content-hash cache (resumable and incremental), coverage tracking, **secret redaction**, **local-first privacy** | `llm/**`, `LOGIC.md` |
 | **Audit the logic** | The AI verifies the LLM drafts against the code, deepens them (algorithms, state machines, edge cases, legacy specifics like COMP-3 or JCL), and traces key flows as sequence diagrams | `LOGIC.md`, `FLOWS.md` |
 | **Recover the architecture** | Style and layers tested against the dependency graph, patterns confirmed in code, C4 context/container/component diagrams, reconstructed decisions | `blueprint/ARCHITECTURE_BLUEPRINT.md` |
@@ -40,7 +41,7 @@ Then tell your AI tool: *"Reconstruct this codebase with The Reconstructor and g
 ```bash
 node bin/reconstruct.mjs all path/to/project --provider ollama --model qwen2.5:14b
 ```
-It runs the environment audit, structural map, LLM plan, LLM run, `LOGIC.md` and the blueprint skeleton. The AI assistant then verifies and completes the blueprint.
+It runs the environment audit, structural map, code graph, LLM plan, LLM run, `LOGIC.md` and the blueprint skeleton. The AI assistant then verifies and completes the blueprint.
 
 ## LLM options & privacy
 | Provider | When | Command |
@@ -51,7 +52,8 @@ It runs the environment audit, structural map, LLM plan, LLM run, `LOGIC.md` and
 | **host** | No local model: your AI assistant reads the prompt packets and answers them | `--provider host` |
 
 - Cloud providers and non-local URLs are **refused** unless you pass `--allow-cloud`.
-- Private keys, cloud/API tokens, JWTs, password assignments and credentials in URLs are replaced with `[REDACTED]` before any prompt is built.
+- Private keys, cloud/API tokens, JWTs, password assignments, any literal assigned to a `*_SECRET`/`*_KEY`/`*TOKEN`/`*PASSWORD` name (however short), and credentials in URLs are replaced with `[REDACTED]` before any prompt is built.
+- **No GPU?** A 7-8B model on a laptop CPU can take minutes per file (an external review saw over 8 minutes for a tiny file). `env` detects this and recommends a 1.5–3B model. Raise the per-request limit with `--timeout 1200` (or `RECON_LLM_TIMEOUT`), or use `--provider host`. The first finished file prints an estimate of the total run time.
 
 **Performance, measured on this kit's development machine** (Ollama 0.23, RTX 4060 laptop, `qwen2.5-coder:1.5b`, a real file prompt):
 
@@ -66,7 +68,8 @@ So the default asks for JSON in the prompt and relies on a robust extractor plus
 ```bash
 node bin/reconstruct.mjs env    <project>                  # host OS, SDKs vs requirements, local LLMs
 node bin/reconstruct.mjs map    <project> [--module-depth 2]
-node bin/reconstruct.mjs llm    plan|run|status|assemble <project> [--provider …] [--model …] [--concurrency 1]
+node bin/reconstruct.mjs graph  <project> [all|core|impact <file>|deps <file>|path <a> <b>|communities|coupling|owners|html] [--json]
+node bin/reconstruct.mjs llm    plan|run|status|assemble <project> [--provider …] [--model …] [--concurrency 1] [--timeout 1200]
 node bin/reconstruct.mjs render <project>                  # blueprint skeleton (never overwrites completed docs)
 node bin/reconstruct.mjs check  <project>                  # exit 1 until the blueprint is complete
 node bin/reconstruct.mjs all    <project> [--provider …] [--model …]
@@ -75,9 +78,9 @@ node bin/reconstruct.mjs all    <project> [--provider …] [--model …]
 ## What's inside
 ```
 skills/
-  reconstruct/         orchestrator: autonomous 8-phase workflow, evidence & privacy rules
-  recon-environment/   host OS + SDK audit + local LLM discovery        (scripts/env.mjs)
-  recon-structure/     structural mapper for 20+ languages              (scripts/map.mjs)
+  reconstructor/       orchestrator: autonomous 8-phase workflow, evidence & privacy rules
+  recon-environment/   host OS + SDK + GPU audit + local LLM discovery  (scripts/env.mjs)
+  recon-structure/     structural mapper for 20+ languages + code graph (scripts/map.mjs, graph.mjs)
   recon-llm/           LLM coordinator: Ollama/OpenAI-compatible/Anthropic/host, map-reduce, cache, redaction (scripts/llm.mjs)
   recon-logic/         deep logic audit + legacy checklist (COBOL, VB6, stored procedures, Fortran/C)
   recon-architecture/  architecture recovery, C4, pattern catalogue (how to confirm each pattern)

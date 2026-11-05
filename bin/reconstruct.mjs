@@ -55,20 +55,22 @@ function runScript(rel, args) {
 switch (cmd) {
   case 'env': runScript('skills/recon-environment/scripts/env.mjs', withOut(rest)); break;
   case 'map': runScript('skills/recon-structure/scripts/map.mjs', withOut(rest)); break;
+  case 'graph': runScript('skills/recon-structure/scripts/graph.mjs', rest); break;
   case 'llm': runScript('skills/recon-llm/scripts/llm.mjs', rest); break;
   case 'render': runScript('skills/recon-blueprint/scripts/render.mjs', rest); break;
   case 'check': runScript('skills/recon-blueprint/scripts/render.mjs', ['check', ...rest]); break;
   case 'all': {
-    // One call: env → map → llm plan → llm run (provider/model or host packets) → assemble → render.
+    // One call: env → map → graph → llm plan → llm run (provider/model or host packets) → assemble → render.
     const project = path.resolve(positional[0] ?? process.cwd());
     const provider = flag('--provider', null);
     const model = flag('--model', null);
     const steps = [
       ['environment audit', 'skills/recon-environment/scripts/env.mjs', [project, '--out', path.join(project, '.recon')]],
       ['structural map', 'skills/recon-structure/scripts/map.mjs', [project, '--out', path.join(project, '.recon'), ...(flag('--module-depth') ? ['--module-depth', flag('--module-depth')] : [])]],
+      ['code graph', 'skills/recon-structure/scripts/graph.mjs', [project, 'all']],
       ['LLM plan', 'skills/recon-llm/scripts/llm.mjs', ['plan', project]],
     ];
-    if (provider) steps.push(['LLM run', 'skills/recon-llm/scripts/llm.mjs', ['run', project, '--provider', provider, ...(model ? ['--model', model] : []), ...(rest.includes('--allow-cloud') ? ['--allow-cloud'] : []), '--concurrency', flag('--concurrency', '1')]]);
+    if (provider) steps.push(['LLM run', 'skills/recon-llm/scripts/llm.mjs', ['run', project, '--provider', provider, ...(model ? ['--model', model] : []), ...(rest.includes('--allow-cloud') ? ['--allow-cloud'] : []), ...(flag('--timeout') ? ['--timeout', flag('--timeout')] : []), '--concurrency', flag('--concurrency', '1')]]);
     steps.push(['assemble LOGIC.md', 'skills/recon-llm/scripts/llm.mjs', ['assemble', project]], ['render blueprint', 'skills/recon-blueprint/scripts/render.mjs', [project]]);
     for (const [label, rel, args] of steps) {
       console.log(`\n▶ ${label}`);
@@ -85,11 +87,14 @@ Commands:
   init     [dir] [--tools all|agents,claude,gemini,copilot,cursor,windsurf,cline] [--kit-dir .recon-kit] [--force]
   update   [dir]               refresh kit + instruction files
   remove   [dir]               uninstall: only what the kit installed, restores backups (keeps .recon/ outputs)
-  all      <project> [--provider ollama|openai|anthropic|host] [--model m] [--allow-cloud] [--module-depth 2]
-                               env → map → LLM plan/run → LOGIC.md → blueprint skeleton, in one call
+  all      <project> [--provider ollama|openai|anthropic|host] [--model m] [--timeout s] [--allow-cloud] [--module-depth 2]
+                               env → map → graph → LLM plan/run → LOGIC.md → blueprint skeleton, in one call
   env      <project>           host OS, SDKs vs project requirements, local LLMs → .recon/ENVIRONMENT.md
   map      <project>           structural map, dependency graph, endpoints, models, config → .recon/STRUCTURE.md
-  llm      plan|run|status|assemble <project> [--provider …] [--model …]   LLM-coordinated reading → .recon/LOGIC.md
+  graph    <project> [all|core|impact <file>|deps <file>|path <a> <b>|communities|coupling|owners|html] [--json]
+                               query the code graph: central files, blast radius + covering tests, hidden
+                               coupling from git, bus factor → .recon/GRAPH.md + offline graph.html
+  llm      plan|run|status|assemble <project> [--provider …] [--model …] [--timeout s]   LLM-coordinated reading → .recon/LOGIC.md
   render   <project>           blueprint skeleton (arc42, C4, specs, OpenAPI, ER) → .recon/blueprint/
   check    <project>           fail while any blueprint section is still incomplete
 

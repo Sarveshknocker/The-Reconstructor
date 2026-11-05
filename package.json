@@ -1,6 +1,6 @@
 {
   "name": "the-reconstructor",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "repository": "github:Sarveshknocker/The-Reconstructor",
   "description": "System architecture reconstruction & legacy modernization for any codebase: host/SDK audit, structural map, local-LLM (Ollama) coordinated reading of every file, and a universally readable architectural blueprint with exhaustive specifications — for any AI coding assistant.",
   "type": "module",
