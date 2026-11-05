@@ -1,5 +1,5 @@
 ---
-name: spec-writer
+name: recon-spec-writer
 description: Writes exhaustive, rebuild-grade specifications from an analysed codebase — API/OpenAPI, data dictionary and ER model, configuration, behaviour (use cases, business rules, state machines, Given/When/Then from tests), NFRs and integrations.
 tools: Read, Grep, Glob, Bash, Write
 ---

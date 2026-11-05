@@ -84,7 +84,7 @@ skills/
   recon-spec/          exhaustive specification templates
   recon-modernize/     7R strategies, strangler fig, ACL, parallel run, legacy→modern mappings, scaling
   recon-blueprint/     renderer + completeness check                   (scripts/render.mjs)
-agents/                code-reader, architecture-analyst, spec-writer, modernization-strategist
+agents/                recon-code-reader, -architecture-analyst, -spec-writer, -modernization-strategist
 bin/reconstruct.mjs    installer + CLI (incl. one-call `all`)
 tests/run.mjs          offline tests with a mock LLM server (Ollama/OpenAI/Anthropic wire formats) + optional live Ollama test
 ```

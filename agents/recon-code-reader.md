@@ -1,5 +1,5 @@
 ---
-name: code-reader
+name: recon-code-reader
 description: Reads a batch of source files (or Reconstructor prompt packets) and writes precise per-file analyses — purpose, key elements with inner logic, data flow, business rules, error handling, concurrency, config, patterns, risks — as JSON results. Use in parallel over batches for large codebases or in host mode.
 tools: Read, Grep, Glob, Bash, Write
 ---

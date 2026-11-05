@@ -1,6 +1,6 @@
 {
   "name": "the-reconstructor",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "System architecture reconstruction & legacy modernization: host/SDK audit, structural map, local-LLM (Ollama) reading of every file, arc42/C4 blueprint and exhaustive specifications.",
   "author": { "name": "Sarvesh", "url": "https://github.com/Sarveshknocker" },
   "keywords": ["reverse-engineering", "architecture", "legacy", "modernization", "ollama", "documentation"]

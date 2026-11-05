@@ -324,8 +324,8 @@ test('init → update → remove round-trip; installed kit includes bin and is i
   const dir = write(tmp(), { 'AGENTS.md': '# Team\nKeep.\n', 'app.js': "require('./lib');\n", 'lib.js': 'module.exports = 1;\n' });
   let r = node([CLI, 'init', dir]);
   assert.equal(r.status, 0, r.stderr);
-  for (const f of ['CLAUDE.md', 'GEMINI.md', '.github/copilot-instructions.md', '.cursor/rules/the-reconstructor.mdc', '.windsurf/rules/the-reconstructor.md', '.clinerules/the-reconstructor.md', '.claude/skills/reconstruct/SKILL.md', '.claude/agents/code-reader.md', '.recon-kit/bin/reconstruct.mjs', '.recon-kit/skills/recon-llm/scripts/llm.mjs']) assert.ok(fs.existsSync(path.join(dir, f)), `missing ${f}`);
-  assert.match(fs.readFileSync(path.join(dir, 'AGENTS.md'), 'utf8'), /Keep\.[\s\S]*\.recon-kit\/skills\/reconstruct\/SKILL\.md/);
+  for (const f of ['CLAUDE.md', 'GEMINI.md', '.github/copilot-instructions.md', '.cursor/rules/the-reconstructor.mdc', '.windsurf/rules/the-reconstructor.md', '.clinerules/the-reconstructor.md', '.claude/skills/reconstructor/SKILL.md', '.claude/agents/recon-code-reader.md', '.recon-kit/bin/reconstruct.mjs', '.recon-kit/skills/recon-llm/scripts/llm.mjs']) assert.ok(fs.existsSync(path.join(dir, f)), `missing ${f}`);
+  assert.match(fs.readFileSync(path.join(dir, 'AGENTS.md'), 'utf8'), /Keep\.[\s\S]*\.recon-kit\/skills\/reconstructor\/SKILL\.md/);
   const m = mapProject(dir);
   assert.deepEqual(m.files.map((f) => f.file).sort(), ['app.js', 'lib.js'], 'kit and AI-tool folders are not analysed');
   r = node([path.join(dir, '.recon-kit/bin/reconstruct.mjs'), 'map', dir]);
@@ -347,8 +347,8 @@ test('every skill has valid frontmatter, referenced files exist, orchestrator ro
     assert.equal(fm[1], s);
     for (const ref of md.matchAll(/`((?:references|templates|scripts)\/[\w./-]+\.\w+)`/g)) assert.ok(fs.existsSync(path.join(KIT, 'skills', s, ref[1])), `${s}: missing ${ref[1]}`);
   }
-  const orch = fs.readFileSync(path.join(KIT, 'skills/reconstruct/SKILL.md'), 'utf8');
-  for (const s of skills.filter((x) => x !== 'reconstruct')) assert.ok(orch.includes(s), `orchestrator does not route to ${s}`);
+  const orch = fs.readFileSync(path.join(KIT, 'skills/reconstructor/SKILL.md'), 'utf8');
+  for (const s of skills.filter((x) => x !== 'reconstructor')) assert.ok(orch.includes(s), `orchestrator does not route to ${s}`);
 });
 
 if (process.env.LIVE === '1' || process.argv.includes('--live')) {

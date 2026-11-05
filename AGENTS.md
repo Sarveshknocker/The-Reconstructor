@@ -1,7 +1,7 @@
 # The Reconstructor
 
 ## If the user asks to understand, document, rebuild or modernize a codebase
-This repository **is** the kit. Open and follow `skills/reconstruct/SKILL.md` (the orchestrator). It routes to `recon-environment`, `recon-structure`, `recon-llm`, `recon-logic`, `recon-architecture`, `recon-spec`, `recon-modernize` and `recon-blueprint`. Run tools with Node ≥ 18 from this folder: `node bin/reconstruct.mjs <all|env|map|llm|render|check> <target-project>`. Outputs go to `<target-project>/.recon/`. Work autonomously; record assumptions. Local LLMs first; cloud only with the user's explicit permission. Never modify the analysed code; never copy secrets.
+This repository **is** the kit. Open and follow `skills/reconstructor/SKILL.md` (the orchestrator). It routes to `recon-environment`, `recon-structure`, `recon-llm`, `recon-logic`, `recon-architecture`, `recon-spec`, `recon-modernize` and `recon-blueprint`. Run tools with Node ≥ 18 from this folder: `node bin/reconstruct.mjs <all|env|map|llm|render|check> <target-project>`. Outputs go to `<target-project>/.recon/`. Work autonomously; record assumptions. Local LLMs first; cloud only with the user's explicit permission. Never modify the analysed code; never copy secrets.
 
 Sub-agent briefs (if supported): `agents/`.
 

@@ -1,5 +1,5 @@
 ---
-name: reconstruct
+name: reconstructor
 description: The Reconstructor — system architecture reconstruction & legacy modernization for ANY application or codebase (any language, including legacy COBOL/VB/Fortran/C). Detects the host OS, audits installed SDKs vs project requirements, coordinates a local LLM (Ollama / OpenAI-compatible) or cloud/host AI to read every file, performs a complete structural and logic audit (architecture, inner logic, data, APIs, configuration, design patterns), and produces a universally readable architectural blueprint plus exhaustive system specifications so any developer can understand, rebuild, scale or modernize the project. Use when asked to document, reverse-engineer, understand, audit, reconstruct, migrate or modernize an existing system.
 ---
 
@@ -43,7 +43,7 @@ node <kit>/bin/reconstruct.mjs check    <project>                       # phase 
 
 ### Choosing the LLM strategy (phase 3)
 - **Ollama running with models** → use the *quality* model ENVIRONMENT.md recommends. For very large codebases, do a first pass with the *fast* model, then re-run hotspots/core modules with the quality model.
-- **No local model** → `--provider host`: the kit writes prompt packets to `.recon/llm/packets/`; you answer each by reading the code and writing the JSON result file. Delegate batches to sub-agents if your tool supports them (brief: `<kit>/agents/code-reader.md`).
+- **No local model** → `--provider host`: the kit writes prompt packets to `.recon/llm/packets/`; you answer each by reading the code and writing the JSON result file. Delegate batches to sub-agents if your tool supports them (brief: `<kit>/agents/recon-code-reader.md`).
 - **Cloud** only when the user explicitly allows it.
 
 ## Finish

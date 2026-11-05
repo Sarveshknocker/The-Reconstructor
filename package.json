@@ -1,13 +1,13 @@
 {
   "name": "the-reconstructor",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "repository": "github:Sarveshknocker/The-Reconstructor",
   "description": "System architecture reconstruction & legacy modernization for any codebase: host/SDK audit, structural map, local-LLM (Ollama) coordinated reading of every file, and a universally readable architectural blueprint with exhaustive specifications — for any AI coding assistant.",
   "type": "module",
   "bin": { "reconstruct": "bin/reconstruct.mjs" },
   "files": ["bin", "skills", "agents", "adapters", ".claude-plugin", "README.md", "LICENSE"],
   "engines": { "node": ">=18" },
-  "scripts": { "test": "node tests/run.mjs", "test:live": "node tests/run.mjs --live" },
+  "scripts": { "test": "node tests/run.mjs && node tests/installer.mjs", "test:live": "node tests/run.mjs --live" },
   "keywords": ["reverse-engineering", "architecture-recovery", "legacy-modernization", "documentation", "ollama", "local-llm", "c4-model", "arc42", "openapi", "ai-agents", "agents-md", "claude-code", "cursor", "copilot"],
   "license": "MIT"
 }

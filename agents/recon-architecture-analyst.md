@@ -1,5 +1,5 @@
 ---
-name: architecture-analyst
+name: recon-architecture-analyst
 description: Recovers architecture from a codebase — style, layers, boundaries, components, confirmed design patterns, C4 diagrams, deployment topology and reconstructed decisions — and verifies LLM-drafted conclusions against the code.
 tools: Read, Grep, Glob, Bash, Write
 ---

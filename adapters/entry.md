@@ -4,7 +4,7 @@ This workspace has **The Reconstructor** kit at `{{KIT}}/`. Whenever the user as
 
 | Task | Open and follow |
 |---|---|
-| Full autonomous reconstruction (end to end) | `{{KIT}}/skills/reconstruct/SKILL.md` |
+| Full autonomous reconstruction (end to end) | `{{KIT}}/skills/reconstructor/SKILL.md` |
 | Host OS, SDK audit, local LLM discovery | `{{KIT}}/skills/recon-environment/SKILL.md` |
 | Structural map (deps, modules, endpoints, models, config, patterns) | `{{KIT}}/skills/recon-structure/SKILL.md` |
 | LLM-coordinated reading of every file (Ollama / host) | `{{KIT}}/skills/recon-llm/SKILL.md` |

@@ -1,5 +1,5 @@
 ---
-name: modernization-strategist
+name: recon-modernization-strategist
 description: Plans legacy modernization and scaling — component assessment, per-component 7R strategy, target architecture/stack, incremental migration (strangler fig, anti-corruption layer, parallel run), data migration, safety nets, roadmap and risks.
 tools: Read, Grep, Glob, Bash, Write
 ---

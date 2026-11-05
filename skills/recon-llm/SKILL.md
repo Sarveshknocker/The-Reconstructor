@@ -28,7 +28,7 @@ node … run <project> --provider host
 - `--concurrency` > 1 only helps if the server runs parallel requests (`OLLAMA_NUM_PARALLEL`) and VRAM allows.
 
 ## 3. Host mode (you are the LLM)
-Packets land in `.recon/llm/packets/<unit>.md`, each stating the exact output path. For each: read the packet (it contains the redacted code and the JSON schema), read surrounding code if needed, and write `{"unit": …, "file": …, "analysis": {…}}` to that path. Then `llm.mjs run --provider host` again (it skips answered units) and `llm.mjs assemble`. With sub-agents, give each a batch of packets and the brief `<kit>/agents/code-reader.md`.
+Packets land in `.recon/llm/packets/<unit>.md`, each stating the exact output path. For each: read the packet (it contains the redacted code and the JSON schema), read surrounding code if needed, and write `{"unit": …, "file": …, "analysis": {…}}` to that path. Then `llm.mjs run --provider host` again (it skips answered units) and `llm.mjs assemble`. With sub-agents, give each a batch of packets and the brief `<kit>/agents/recon-code-reader.md`.
 
 ## 4. Assemble
 `llm.mjs assemble <project>` → `.recon/LOGIC.md` (system → modules → files with key-element tables). Proceed to `recon-logic` to verify it.
