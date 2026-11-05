@@ -18,6 +18,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { realpathSync } from 'node:fs';
 
 export const PROMPT_VERSION = 'v1';
 const MAX_CHUNK_CHARS = 12000;
@@ -421,7 +422,9 @@ ${st.missing?.length ? `\n## Not yet analysed (${st.missing.length})\n${st.missi
 }
 
 // ---------------------------------------------------------------- CLI
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// Run as a CLI? Compare real paths: macOS temp dirs are symlinks (/var → /private/var), Windows has 8.3 short names.
+const realPath = (p) => { try { return realpathSync.native(p); } catch { return path.resolve(p); } };
+if (process.argv[1] && realPath(process.argv[1]).toLowerCase() === realPath(fileURLToPath(import.meta.url)).toLowerCase()) {
   const [cmd = 'help', ...rest] = process.argv.slice(2);
   const opt = (n, d) => { const i = rest.indexOf(n); return i >= 0 ? rest[i + 1] : d; };
   const root = path.resolve(rest.find((a, i) => !a.startsWith('--') && !rest[i - 1]?.startsWith('--')) ?? process.cwd());
